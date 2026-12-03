@@ -178,7 +178,7 @@ jobs:
           if ($update.ExitCode -ne 0) { throw "Windows vault refresh exited with $($update.ExitCode)" }
           if (!(Test-Path "$out/Updated.md") -or (Test-Path "$out/obsolete.md")) { throw "Vault content was not replaced" }
           if (!(Test-Path "$out/.stfolder") -or (Get-Content "$out/.obsidian/refresh-sentinel.txt") -ne "keep") {
-            throw "Vault settings or Syncthing marker were changed"
+            throw "Vault settings or sync marker were changed"
           }
           $backups = @(Get-ChildItem -Directory -Filter 'Notion-Obsidian-backup-*')
           if ($backups.Count -ne 1 -or !(Test-Path (Join-Path $backups[0].FullName "original/obsolete.md"))) {
