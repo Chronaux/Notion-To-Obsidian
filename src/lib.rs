@@ -15,6 +15,7 @@ use std::{
 };
 use unicode_normalization::UnicodeNormalization;
 pub mod options;
+mod vault_update;
 use options::{ConversionOptions, DatabaseLocation, Sections, Unmatched, ParentPage, Toc, Callouts};
 
 pub type Result<T> = std::result::Result<T, String>;
@@ -565,6 +566,8 @@ pub struct Report {
     pub mapping: BTreeMap<String, String>,
     pub row_matching: Vec<Value>,
     pub audit: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_folder: Option<std::path::PathBuf>,
 }
 /// Predicted vault paths from the ZIP, without writing any files.
 #[derive(Serialize, Deserialize, Clone)]
@@ -611,7 +614,7 @@ impl Converter {
             write_report: true, // Preserve existing CLI/library behavior.
             options: ConversionOptions::knowledge(),
             report: Report {
-                version: "0.6.7".into(),
+                version: "0.6.8".into(),
                 ..Default::default()
             },
             cancel,
@@ -2429,13 +2432,49 @@ impl Converter {
             .collect();
         Ok(self.report)
     }
+    /// Update a previous export in place, keeping Obsidian and sync configuration.
+    /// The caller should keep external synchronization paused until this returns.
+    pub fn update_existing(mut self, archive: &Path, vault: &Path) -> Result<Report> {
+        let destination = vault_update::destination(archive, vault)?;
+        let stage = tempfile::Builder::new()
+            .prefix(".notion-vault-update-")
+            .tempdir_in(destination.parent().unwrap())
+            .map_err(|e| format!("Не удалось подготовить временную папку: {e}"))?;
+        let prepared = stage.path().join("converted");
+        let cancel = self.cancel.clone();
+        let mut report = self.convert_into_inner(archive, &prepared, true)?;
+        let progress = &self.progress;
+        if vault_update::destination(archive, vault)? != destination {
+            return Err("Папка хранилища изменилась во время конвертации.".into());
+        }
+        let check = || {
+            if cancel.load(Ordering::Relaxed) {
+                Err("Обновление отменено. Хранилище не изменено.".into())
+            } else {
+                Ok(())
+            }
+        };
+        report.backup_folder = vault_update::replace(&destination, &prepared, check, || {
+            progress("Применяем обновление…");
+        })?;
+        progress("Готово. Хранилище обновлено.");
+        Ok(report)
+    }
+
     pub fn run(mut self, archive: &Path, destination: &Path) -> Result<Report> {
+        self.convert_into_inner(archive, destination, false)
+    }
+
+    fn convert_into_inner(&mut self, archive: &Path, destination: &Path, updating: bool) -> Result<Report> {
         self.options.validate()?;
         if destination.exists() {
             return Err("Папка результата уже существует. Выберите новое имя.".into());
         }
         let files = self.read_archive(archive)?;
         self.inventory(&files)?;
+        if updating && self.pages.is_empty() && self.dbs.is_empty() {
+            return Err("В ZIP нет страниц или баз. Хранилище не изменено.".into());
+        }
         self.validate_columns()?;
         self.match_rows()?;
         self.paths(&files);
@@ -2481,8 +2520,10 @@ impl Converter {
             return Err("Папка результата появилась во время работы.".into());
         }
         fs::rename(stage.path(), destination).map_err(|e| e.to_string())?;
-        (self.progress)("Готово. Откройте папку результата в Obsidian.");
-        Ok(self.report)
+        if !updating {
+            (self.progress)("Готово. Откройте папку результата в Obsidian.");
+        }
+        Ok(std::mem::take(&mut self.report))
     }
 }
 pub fn convert(archive: &Path, destination: &Path) -> Result<Report> {

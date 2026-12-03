@@ -1070,3 +1070,94 @@ fn structure_preview_resolves_paths_without_creating_vault() {
     assert_eq!(before, std::fs::read_dir(t.path()).unwrap().count());
     assert!(!t.path().join("out").exists());
 }
+
+fn converter_for_refresh() -> Converter {
+    Converter::new(|_| {}, Arc::new(AtomicBool::new(false))).write_report(false)
+}
+
+#[test]
+fn refresh_replaces_export_preserves_settings_and_saves_previous_files() {
+    let t = root();
+    let vault = t.path().join("vault");
+    let old = archive(t.path(), vec![
+        s(format!("Before {A}.md"), "# Before\n\nOriginal text"),
+        s(format!("Removed {B}.md"), "# Removed"),
+    ]);
+    converter_for_refresh().run(&old, &vault).unwrap();
+    fs::write(vault.join(".obsidian/app.json"), r#"{"example":"keep"}"#).unwrap();
+    fs::create_dir(vault.join(".stfolder")).unwrap();
+    fs::create_dir(vault.join(".stversions")).unwrap();
+    fs::write(vault.join(".stversions/prior.md"), "history").unwrap();
+    fs::create_dir(vault.join(".obsidian-mobile")).unwrap();
+    fs::write(vault.join(".obsidian-mobile/appearance.json"), "{}").unwrap();
+    fs::write(vault.join(".stignore"), "# keep").unwrap();
+
+    let new = archive(t.path(), vec![
+        s(format!("Before {A}.md"), "# Before\n\nUpdated text"),
+        s(format!("New {D}.md"), "# New"),
+    ]);
+    let result = converter_for_refresh().update_existing(&new, &vault).unwrap();
+    let backup = result.backup_folder.unwrap();
+    assert_eq!(backup.parent(), Some(fs::canonicalize(t.path()).unwrap().as_path()));
+    assert!(backup.join("update-plan.json").is_file());
+    assert!(fs::read_to_string(backup.join("original/Before.md")).unwrap().contains("Original text"));
+    assert!(backup.join("original/Removed.md").is_file());
+    assert!(!vault.join("Removed.md").exists());
+    assert!(vault.join("New.md").is_file());
+    assert!(fs::read_to_string(vault.join("Before.md")).unwrap().contains("Updated text"));
+    assert_eq!(fs::read_to_string(vault.join(".obsidian/app.json")).unwrap(), r#"{"example":"keep"}"#);
+    assert!(vault.join(".obsidian-mobile/appearance.json").is_file());
+    assert!(vault.join(".stfolder").is_dir());
+    assert!(vault.join(".stversions/prior.md").is_file());
+    assert_eq!(fs::read_to_string(vault.join(".stignore")).unwrap(), "# keep");
+    assert!(converter_for_refresh().update_existing(&new, &vault).unwrap().backup_folder.is_none());
+}
+#[test]
+fn refresh_does_not_touch_vault_for_bad_archive_or_cancel() {
+    let t = root();
+    let out = t.path().join("vault");
+    let p = archive(t.path(), vec![s(format!("Keep {A}.md"), "# Keep")]);
+    converter_for_refresh().run(&p, &out).unwrap();
+    let old = fs::read(out.join(".notion-to-obsidian/import-state.json")).unwrap();
+    let bad = t.path().join("broken.zip");
+    fs::write(&bad, b"not a zip").unwrap();
+    assert!(converter_for_refresh().update_existing(&bad, &out).is_err());
+    let cancelled = Converter::new(|_| {}, Arc::new(AtomicBool::new(true)));
+    assert!(cancelled.update_existing(&p, &out).is_err());
+    let empty = archive(t.path(), vec![("empty/".into(), vec![])]);
+    assert!(converter_for_refresh().update_existing(&empty, &out).is_err());
+    assert_eq!(fs::read(out.join(".notion-to-obsidian/import-state.json")).unwrap(), old);
+    assert!(out.join("Keep.md").is_file());
+}
+#[test]
+fn refresh_rejects_an_unrelated_folder_and_a_zip_inside_the_vault() {
+    let t = root();
+    let p = archive(t.path(), vec![s(format!("Article {A}.md"), "# Article")]);
+    let other = t.path().join("other");
+    fs::create_dir_all(other.join(".obsidian")).unwrap();
+    fs::write(other.join("personal.md"), b"keep").unwrap();
+    assert!(converter_for_refresh().update_existing(&p, &other).is_err());
+    assert!(other.join("personal.md").is_file());
+
+    let out = t.path().join("vault");
+    converter_for_refresh().run(&p, &out).unwrap();
+    fs::copy(&p, out.join("export.zip")).unwrap();
+    assert!(converter_for_refresh().update_existing(&out.join("export.zip"), &out).is_err());
+    assert!(out.join("Article.md").is_file());
+    assert!(out.join("export.zip").is_file());
+}
+#[cfg(unix)]
+#[test]
+fn refresh_refuses_symlinks_without_touching_their_targets() {
+    let t = root();
+    let p = archive(t.path(), vec![s(format!("Article {A}.md"), "# Article")]);
+    let out = t.path().join("vault");
+    converter_for_refresh().run(&p, &out).unwrap();
+    let outside = t.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("keep.txt"), "keep").unwrap();
+    std::os::unix::fs::symlink(&outside, out.join("link")).unwrap();
+    assert!(converter_for_refresh().update_existing(&p, &out).is_err());
+    assert!(outside.join("keep.txt").is_file());
+    assert!(out.join("Article.md").is_file());
+}

@@ -644,7 +644,7 @@ unsafe fn draw_button(item: &DrawItem, app: &App) {
     let disabled = item.item_state & 0x4 != 0;
     let down = item.item_state & 0x1 != 0;
     let focused = item.item_state & 0x10 != 0;
-    let check = id == 110 || id == 111;
+    let check = matches!(id, 110 | 111 | 121);
     let primary = id == 106 && !app.busy;
     let foreground = if disabled { rgb(114, 111, 121) } else { TEXT };
 
@@ -726,7 +726,9 @@ unsafe fn draw_button(item: &DrawItem, app: &App) {
             left, top: center - side / 2,
             right: left + side, bottom: center + side / 2,
         };
-        let checked = if id == 110 { app.skip_missing } else { app.write_report };
+        let checked = match id {
+            110 => app.skip_missing, 111 => app.write_report, _ => app.update_existing,
+        };
         rounded(item.dc, &check_rect,
             if checked { ACCENT } else { BG },
             if checked { ACCENT } else { MUTED },
@@ -802,6 +804,8 @@ struct App {
     status_visible: bool,
     skip_missing: bool,
     write_report: bool,
+    update_existing: bool,
+    committing: bool,
     options: ConversionOptions,
     open_ready: bool,
     rx: Option<Receiver<Event>>,
@@ -849,6 +853,7 @@ impl App {
             ("COMBOBOX", "", 0x10000 | 0x00200000 | 0x3 | 0x10 | 0x200, 118),
             ("BUTTON", "Настроить…", 0x10000, 119),
             ("BUTTON", "Предпросмотр", 0x10000, 120),
+            ("BUTTON", "Обновить существующее хранилище", 0x10000, 121),
         ];
         for (class, text, style, id) in defs {
             let style = if class == "BUTTON" { (style & !0x0f) | 0xB } else { style };
@@ -957,12 +962,13 @@ impl App {
             (m + v(23), v(478), status_w - v(23), v(23)), // Status
             (m + v(23), v(503), status_w - v(23), v(22)), // Details
             (w - m - v(173), v(478), v(173), v(38)), // Open folder
-            (m, v(305), roww, v(32)),              // Skip missing checkbox
+            (m, v(305), v(345), v(32)),            // Skip missing checkbox
             (m + v(155), v(74), v(22), v(22)),     // ZIP help tooltip trigger
             (m, v(236), roww, v(22)),              // Profile label
             (m, v(261), roww - v(291), v(215)),   // Native profile dropdown
             (w - m - v(141), v(261), v(141), v(32)), // Configure profile
             (w - m - v(282), v(261), v(135), v(32)), // Preview without writing
+            (m + v(350), v(305), roww - v(350), v(32)), // Update existing checkbox
         ];
         for (i, (x, y, width, height)) in rows.iter().enumerate() {
             if *width > 0 {
@@ -1014,12 +1020,13 @@ impl App {
         for i in [4usize, 7, 10, 14, 19, 20] {
             InvalidateRect(self.controls[i], null(), 0);
         }
-        for i in [3, 4, 6, 7, 11, 15, 18, 19, 20] {
+        for i in [3, 4, 6, 7, 11, 15, 18, 19, 20, 21] {
             EnableWindow(self.controls[i], (!busy) as i32);
         }
         self.cancel_requested = false;
+        self.committing = false;
         EnableWindow(self.controls[10], 1);
-        set(self.controls[10], if busy { "Отменить" } else { "Конвертировать" });
+        set(self.controls[10], if busy { "Отменить" } else if self.update_existing { "Обновить хранилище" } else { "Конвертировать" });
         InvalidateRect(self.controls[10], null(), 1);
     }
 
@@ -1030,11 +1037,26 @@ impl App {
         let skip_missing = self.skip_missing;
         let write_report = self.write_report;
         let options = self.options.clone();
+        let update_existing = self.update_existing;
         if !archive.is_file() {
             dialog(self.hwnd, "Выберите существующий ZIP-файл.");
             return;
         }
-        if get(self.controls[6]).trim().is_empty() || output.exists() {
+        if update_existing {
+            if get(self.controls[6]).trim().is_empty() || !output.is_dir() {
+                dialog(self.hwnd, "Выберите папку существующего хранилища.");
+                return;
+            }
+            let message = format!(
+                "Обновить хранилище?\n\n{}\n\nЗаметки, базы и вложения, которых нет в новом ZIP, будут убраны из хранилища. Закройте Obsidian и приостановите синхронизацию до завершения обновления.\n\nНастройки Obsidian и Syncthing сохранятся. Прежние версии заменённых и убранных файлов останутся в резервной папке рядом.",
+                output.display()
+            );
+            // MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2: the safe default is No.
+            if MessageBoxW(self.hwnd, wide(&message).as_ptr(),
+                wide("Обновление существующего хранилища").as_ptr(), 0x134) != 6 {
+                return;
+            }
+        } else if get(self.controls[6]).trim().is_empty() || output.exists() {
             dialog(self.hwnd,
                 "Укажите новую папку, которой ещё нет. Существующие файлы не перезаписываются.");
             return;
@@ -1059,9 +1081,13 @@ impl App {
                 let c = Converter::new(
                     move |s| { let _ = progress.send(Event::Message(s.into())); }, stop,
                 ).skip_missing_pages(skip_missing).write_report(write_report).options(options);
-                c.run(&archive, &output)
+                if update_existing { c.update_existing(&archive, &output) } else { c.run(&archive, &output) }
             })).unwrap_or_else(|_|
-                Err("Внутренняя ошибка. Итоговая папка не опубликована.".into()));
+                Err(if update_existing {
+                    "Внутренняя ошибка. Перед возобновлением синхронизации проверьте хранилище и резервную папку рядом.".into()
+                } else {
+                    "Внутренняя ошибка. Итоговая папка не опубликована.".into()
+                }));
             let _ = tx.send(Event::Done(result));
         });
         InvalidateRect(self.hwnd, null(), 0);
@@ -1097,6 +1123,14 @@ impl App {
     }
 
     unsafe fn on_message(&mut self, s: &str) {
+        if s == "Применяем обновление…" {
+            self.committing = true;
+            EnableWindow(self.controls[10], 0);
+            set(self.controls[10], "Обновляем…");
+            set(self.controls[12], "Применяем обновление");
+            set(self.controls[13], "Сохраняем предыдущие файлы");
+            return;
+        }
         if self.cancel_requested { return; }
         if let Some((done, total)) = count_event(s, "Сопоставлено баз: ") {
             let fraction = if total == 0 { 1.0 } else { (done as f32 / total as f32).min(1.0) };
@@ -1186,7 +1220,7 @@ impl App {
                             self.progress_visible = true;
                             self.progress_target = 1.0;
                             self.progress_display = 1.0;
-                            set(self.controls[12], "Хранилище готово");
+                            set(self.controls[12], if self.update_existing { "Хранилище обновлено" } else { "Хранилище готово" });
                             let pages = r.stats.get("source_pages").copied().unwrap_or(0);
                             let dbs = r.stats.get("source_databases").copied().unwrap_or(0);
                             let rows = r.stats.get("source_rows").copied().unwrap_or(0);
@@ -1196,6 +1230,11 @@ impl App {
                             self.open_ready = true;
                             ShowWindow(self.controls[14], 1);
                             EnableWindow(self.controls[14], 1);
+                            if let Some(backup) = &r.backup_folder {
+                                let message = format!("Предыдущие файлы сохранены в:\n{}\n\nТеперь можно возобновить синхронизацию.", backup.display());
+                                MessageBoxW(self.hwnd, wide(&message).as_ptr(),
+                                    wide("Хранилище обновлено").as_ptr(), 0x40);
+                            }
                         }
                         Ok(_) => {
                             // A cancellation after publication cannot remove a completed Vault.
@@ -1211,9 +1250,9 @@ impl App {
                             self.progress_visible = false;
                             self.progress_target = 0.0;
                             self.progress_display = 0.0;
-                            if cancelled || e.contains("отменено") {
+                            if e.contains("отменено") || (cancelled && !self.update_existing) {
                                 set(self.controls[12], "Операция отменена");
-                                set(self.controls[13], "Итоговая папка не создана");
+                                set(self.controls[13], if self.update_existing { "Хранилище не изменено" } else { "Итоговая папка не создана" });
                             } else {
                                 set(self.controls[12], "Ошибка конвертации");
                                 set(self.controls[13], "Подробности в сообщении об ошибке");
@@ -1278,7 +1317,8 @@ impl App {
         {
             dialog(self.hwnd, "Не удалось настроить выбор папки.");
         } else {
-            (methods.set_title)(picker, wide("Выберите папку для нового хранилища").as_ptr());
+            let title = if self.update_existing { "Выберите существующее хранилище" } else { "Выберите папку для нового хранилища" };
+            (methods.set_title)(picker, wide(title).as_ptr());
             (methods.set_ok_button_label)(picker, wide("Выбрать").as_ptr());
             if (methods.show)(picker, self.hwnd) >= 0 {
                 let mut item: *mut ShellItem = null_mut();
@@ -1294,7 +1334,7 @@ impl App {
                         let folder = PathBuf::from(String::from_utf16_lossy(
                             std::slice::from_raw_parts(path, len),
                         ));
-                        let target = fresh_path(folder.join("Notion_Obsidian"));
+                        let target = if self.update_existing { folder } else { fresh_path(folder.join("Notion_Obsidian")) };
                         set(self.controls[6], &target.to_string_lossy());
                         // EN_CHANGE clears any stale completion status.
                         CoTaskMemFree(path as *mut c_void);
@@ -1478,7 +1518,7 @@ unsafe extern "system" fn procedure(hwnd: H, msg: u32, w: usize, l: isize) -> is
                 120 if !app.busy => app.preview(),
                 106 => {
                     if app.busy {
-                        if !app.cancel_requested {
+                        if !app.cancel_requested && !app.committing {
                             app.cancel_requested = true;
                             app.stop.store(true, Ordering::Relaxed);
                             set(app.controls[10], "Отменяем…");
@@ -1489,6 +1529,14 @@ unsafe extern "system" fn procedure(hwnd: H, msg: u32, w: usize, l: isize) -> is
                     } else {
                         app.start();
                     }
+                }
+                121 if !app.busy => {
+                    app.update_existing = !app.update_existing;
+                    set(app.controls[5], if app.update_existing { "Существующее хранилище Obsidian" } else { "Новое хранилище Obsidian" });
+                    set(app.controls[10], if app.update_existing { "Обновить хранилище" } else { "Конвертировать" });
+                    InvalidateRect(app.controls[21], null(), 1);
+                    InvalidateRect(app.controls[10], null(), 1);
+                    app.set_status_visible(false);
                 }
                 110 if !app.busy => {
                     app.skip_missing = !app.skip_missing;
@@ -1522,7 +1570,9 @@ unsafe extern "system" fn procedure(hwnd: H, msg: u32, w: usize, l: isize) -> is
             0
         }
         0x10 => { // WM_CLOSE
-            if app.busy {
+            if app.committing {
+                0
+            } else if app.busy {
                 app.stop.store(true, Ordering::Relaxed);
                 app.cancel_requested = true;
                 set(app.controls[10], "Отменяем…");
@@ -1583,6 +1633,8 @@ pub fn launch(archive: Option<PathBuf>) {
             status_visible: false,
             skip_missing: true,
             write_report: false,
+            update_existing: false,
+            committing: false,
             options: ConversionOptions::knowledge(),
             open_ready: false,
             rx: None,

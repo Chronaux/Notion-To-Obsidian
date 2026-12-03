@@ -14,13 +14,13 @@ fn main() {
         }
         #[cfg(not(windows))]
         {
-            eprintln!("Использование: notion-to-obsidian ARCHIVE.zip OUTPUT_FOLDER [--profile universal|knowledge] [--config FILE.json] [--skip-missing] [--inspect]");
+            eprintln!("Использование: notion-to-obsidian ARCHIVE.zip OUTPUT_FOLDER [--profile universal|knowledge] [--config FILE.json] [--skip-missing] [--inspect | --update-existing]");
             return;
         }
     }
     #[cfg(windows)]
     if args.len() == 1 && args[0] != "--inspect" && args[0] != "--skip-missing"
-        && args[0] != "--profile" && args[0] != "--config" {
+        && args[0] != "--update-existing" && args[0] != "--profile" && args[0] != "--config" {
         gui::launch(Some(std::path::PathBuf::from(&args[0])));
         return;
     }
@@ -36,6 +36,7 @@ fn main() {
 }
 fn run_cli(args: Vec<std::ffi::OsString>) -> Result<notion_to_obsidian::Report, String> {
     let mut inspect = false;
+    let mut update_existing = false;
     let mut skip_missing = false;
     let mut config = None;
     let mut preset = None;
@@ -44,6 +45,7 @@ fn run_cli(args: Vec<std::ffi::OsString>) -> Result<notion_to_obsidian::Report, 
     while let Some(item) = items.next() {
         match item.to_string_lossy().as_ref() {
             "--inspect" => inspect = true,
+            "--update-existing" => update_existing = true,
             "--skip-missing" => skip_missing = true,
             "--profile" => {
                 let name = items.next().ok_or("После --profile укажите universal или knowledge")?;
@@ -56,10 +58,13 @@ fn run_cli(args: Vec<std::ffi::OsString>) -> Result<notion_to_obsidian::Report, 
             "--config" => {
                 config = Some(items.next().ok_or("После --config укажите путь JSON-профиля")?);
             }
-            "--help" | "-h" => return Err("Использование: notion-to-obsidian ARCHIVE.zip OUTPUT_FOLDER [--profile universal|knowledge] [--config FILE.json] [--skip-missing] [--inspect]".into()),
+            "--help" | "-h" => return Err("Использование: notion-to-obsidian ARCHIVE.zip OUTPUT_FOLDER [--profile universal|knowledge] [--config FILE.json] [--skip-missing] [--inspect | --update-existing]".into()),
             arg if arg.starts_with("--") => return Err(format!("Неизвестный параметр: {arg}")),
             _ => clean.push(item),
         }
+    }
+    if update_existing && (inspect || clean.len() != 2) {
+        return Err("Для --update-existing укажите ZIP и существующее хранилище без --inspect.".into());
     }
     if config.is_some() && preset.is_some() {
         return Err("Выберите --profile или --config, но не оба одновременно.".into());
@@ -76,7 +81,9 @@ fn run_cli(args: Vec<std::ffi::OsString>) -> Result<notion_to_obsidian::Report, 
     if inspect && !clean.is_empty() {
         c.inspect(std::path::Path::new(&clean[0]))
     } else if clean.len() >= 2 {
-        c.run(std::path::Path::new(&clean[0]), std::path::Path::new(&clean[1]))
+        let archive = std::path::Path::new(&clean[0]);
+        let vault = std::path::Path::new(&clean[1]);
+        if update_existing { c.update_existing(archive, vault) } else { c.run(archive, vault) }
     } else {
         Err("Укажите архив и новую папку результата.".into())
     }

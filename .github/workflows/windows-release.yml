@@ -163,6 +163,29 @@ jobs:
           if ($report.audit.passed -ne $true) { throw "Migration structural audit failed" }
           Write-Host "Windows smoke test passed: EXE runs, flat vault, in-page TOC, no folder indices"
 
+          # Refresh the same vault from a second synthetic export.
+          Set-Content -Path "$out/.obsidian/refresh-sentinel.txt" -Value keep
+          New-Item -ItemType Directory -Path "$out/.stfolder" | Out-Null
+          Set-Content -Path "$out/obsolete.md" -Value obsolete
+          $refresh_fixture = @'
+          from zipfile import ZipFile
+          with ZipFile("refresh.zip", "w") as z:
+              z.writestr("Updated " + "c" * 32 + ".md", "# Updated\n\nNew export")
+          '@
+          $refresh_fixture | python -
+          $refresh = (Resolve-Path refresh.zip).Path
+          $update = Start-Process -FilePath $exe -ArgumentList @($refresh, $out, "--update-existing") -Wait -PassThru
+          if ($update.ExitCode -ne 0) { throw "Windows vault refresh exited with $($update.ExitCode)" }
+          if (!(Test-Path "$out/Updated.md") -or (Test-Path "$out/obsolete.md")) { throw "Vault content was not replaced" }
+          if (!(Test-Path "$out/.stfolder") -or (Get-Content "$out/.obsidian/refresh-sentinel.txt") -ne "keep") {
+            throw "Vault settings or Syncthing marker were changed"
+          }
+          $backups = @(Get-ChildItem -Directory -Filter 'Notion-Obsidian-backup-*')
+          if ($backups.Count -ne 1 -or !(Test-Path (Join-Path $backups[0].FullName "original/obsolete.md"))) {
+            throw "Vault refresh backup is missing"
+          }
+          Write-Host "Windows refresh smoke test passed"
+
   release:
     name: Publish tested Windows release
     if: github.ref == 'refs/heads/main'
