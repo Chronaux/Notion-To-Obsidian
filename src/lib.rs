@@ -16,6 +16,8 @@ use std::{
 use unicode_normalization::UnicodeNormalization;
 pub mod options;
 mod vault_update;
+mod links;
+use links::{ notion, page_ids, split_url, record_id, Backlinks};
 use options::{ConversionOptions, DatabaseLocation, Sections, Unmatched, ParentPage, Toc, Callouts};
 
 pub type Result<T> = std::result::Result<T, String>;
@@ -356,39 +358,6 @@ pub fn safe_name(s: &str) -> String {
 fn clean_component(s: &str) -> String {
     safe_name(&rx(r"\s+[a-fA-F0-9]{32}$").replace(s, ""))
 }
-fn page_ids(s: &str) -> Vec<String> {
-    let s = decode(s);
-    let mut result = vec![];
-    for m in rx(r"[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}|[a-fA-F0-9]{32}").find_iter(&s) {
-        if s[..m.start()].chars().next_back().map(|c|c.is_ascii_hexdigit()).unwrap_or(false) || s[m.end()..].chars().next().map(|c|c.is_ascii_hexdigit()).unwrap_or(false){continue}
-        result.push(m.as_str().replace('-',"").to_lowercase());
-    }
-    result
-}
-fn host(url: &str) -> &str {
-    url.split_once("://")
-        .map(|x| x.1.split(['/', '?', '#']).next().unwrap_or(""))
-        .unwrap_or("")
-}
-fn notion(url: &str) -> bool {
-    let h = host(url).to_lowercase();
-    [
-        "notion.so",
-        "www.notion.so",
-        "app.notion.com",
-        "notion.site",
-    ]
-    .contains(&h.as_str())
-        || h.ends_with(".notion.site")
-}
-fn split_url(s: &str) -> (String, String) {
-    let s = html_escape::decode_html_entities(s);
-    let (path, frag) = s.split_once('#').unwrap_or((&s, ""));
-    (
-        path.split('?').next().unwrap_or(path).to_string(),
-        decode(frag),
-    )
-}
 fn code_parts(text: &str) -> Vec<(bool, String)> {
     let mut out = vec![];
     let mut buf = String::new();
@@ -614,7 +583,7 @@ impl Converter {
             write_report: true, // Preserve existing CLI/library behavior.
             options: ConversionOptions::knowledge(),
             report: Report {
-                version: "0.6.9".into(),
+                version: "0.7.0".into(),
                 ..Default::default()
             },
             cancel,
@@ -1409,11 +1378,11 @@ impl Converter {
     fn resolve(&mut self, url: &str, source: &str) -> Option<(String, String)> {
         let url = html_escape::decode_html_entities(url.trim().trim_matches(['<', '>']));
         let (path, mut anchor) = split_url(&url);
-        if path.contains("://") && !notion(&url) {
+        if path.starts_with("//") || (path.contains("://") && !notion(&url)) {
             return None;
         }
         if path.contains("://") || (path.starts_with('/') && !page_ids(&path).is_empty()) {
-            let uid = page_ids(&path).last()?.clone();
+            let uid = record_id(&url).or_else(|| page_ids(&path).pop())?;
             let target = if let Some(target) = self.ids.get(&uid) {
                 target.clone()
             } else {
@@ -1583,7 +1552,14 @@ impl Converter {
             if let Some((target, anchor)) = self.resolve(url, source) {
                 let line = &text[text[..start].rfind('\n').map(|i| i + 1).unwrap_or(0)..start];
                 let table = line.trim_start_matches([' ', '>', '\t']).starts_with('|');
-                out.push_str(&Self::wiki(&target, &m[2], &m[1] == "!", table, &anchor));
+                // A URL used as its own label would be rewritten again by the
+                // bare URL pass. Show the final local page name instead.
+                let label = if notion(&m[2]) && !target.starts_with("https://") {
+                    basename(target.strip_suffix(".md").unwrap_or(&target))
+                } else {
+                    &m[2]
+                };
+                out.push_str(&Self::wiki(&target, label, &m[1] == "!", table, &anchor));
             } else {
                 out.push_str(&text[start..j]);
             }
@@ -2207,6 +2183,9 @@ impl Converter {
         (self.progress)("Проверка ссылок, Markdown и контрольных сумм…");
         let mut errors = vec![];
         let wiki = rx(r"!?\[\[([^\]\n]+)\]\]");
+        let mut backlinks = Backlinks::default();
+        // Ignore the generated start page, placeholder notes and other navigation.
+        let pages: BTreeSet<_> = self.report.mapping.values().collect();
         let mut fences = 0;
         let mut tables = 0;
         for (name, data) in &self.output {
@@ -2275,6 +2254,15 @@ impl Converter {
                             && !self.output.contains_key(&(target.clone() + ".md"))
                         {
                             errors.push(format!("Неразрешённая ссылка: {name} → {target}"));
+                        }
+                        if !target.is_empty() {
+                            if let Some((path, _)) = self.output.get_key_value(&target)
+                                .or_else(|| self.output.get_key_value(&format!("{target}.md")))
+                            {
+                                if pages.contains(name) && pages.contains(path) {
+                                    backlinks.record(name, path);
+                                }
+                            }
                         }
                         let raw = m[1].split('|').next().unwrap().trim_end_matches('\\');
                         if let Some((_, anchor)) = raw.split_once('#') {
@@ -2375,7 +2363,8 @@ impl Converter {
         self.report
             .stats
             .insert("external_url_occurrences_preserved".into(), external);
-        self.report.audit = json!({"passed":errors.is_empty(),"errors":errors,"attachment_hashes_verified":self.assets.len(),"fenced_blocks":fences,"tables":tables});
+        self.report.stats.insert("backlinks".into(), backlinks.len());
+        self.report.audit = json!({"backlinks":backlinks.0,"passed":errors.is_empty(),"errors":errors,"attachment_hashes_verified":self.assets.len(),"fenced_blocks":fences,"tables":tables});
         if !errors.is_empty() {
             return Err(format!(
                 "Аудит не пройден: {}",

@@ -83,23 +83,23 @@ struct ToolInfo {
 const fn rgb(r: u8, g: u8, b: u8) -> u32 {
     (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
 }
-const BG: u32 = rgb(18, 18, 20);
-const FIELD: u32 = rgb(39, 38, 42);
-const BORDER: u32 = rgb(52, 50, 55);
+const BG: u32 = rgb(19, 21, 29);
+const FIELD: u32 = rgb(31, 35, 47);
+const BORDER: u32 = rgb(57, 63, 81);
 const TEXT: u32 = rgb(242, 241, 244);
-const MUTED: u32 = rgb(162, 160, 169);
-const ACCENT: u32 = rgb(119, 91, 237);
-const TRACK: u32 = rgb(43, 41, 46);
+const MUTED: u32 = rgb(177, 185, 206);
+const ACCENT: u32 = rgb(102, 79, 212);
+const TRACK: u32 = rgb(43, 48, 65);
 // Keep the dark field background independent from the smaller, vertically
 // centered native EDIT control. Win32 one-line EDIT does not center its text
 // within a tall window, even when the height matches the painted field.
-const FIELD_TOPS: [i32; 2] = [103, 183];
+const FIELD_TOPS: [i32; 2] = [126, 222];
 const FIELD_HEIGHT: i32 = 44;
 const EDIT_HEIGHT: i32 = 24;
 const BROWSE_HEIGHT: i32 = 34;
 const IDLE_WINDOW_HEIGHT: i32 = 515;
 const STATUS_WINDOW_HEIGHT: i32 = 615;
-const ZIP_HELP: &str = "В Notion выберите экспорт Markdown & CSV.\nВключите Include subpages и Create folders for subpages.\nСкачайте ZIP-архив, затем укажите его в этом поле.\nИсходный архив не изменяется. Результат создаётся в новой папке.";
+const ZIP_HELP: &str = "В Notion выберите экспорт Markdown & CSV.\nВключите Include subpages и Create folders for subpages.\nСкачайте ZIP-архив, затем укажите его в этом поле.\nИсходный архив не изменяется. Для обратных ссылок включите в ZIP обе связанные страницы.";
 #[repr(C)]
 struct Msg {
     hwnd: H,
@@ -469,7 +469,7 @@ unsafe fn apply_dark_combo(hwnd: H) {
     let no_theme = wide("");
     SetWindowTheme(hwnd, no_theme.as_ptr(), no_theme.as_ptr());
     theme_combo_children(hwnd);
-    let previous = SetWindowLongPtrW(hwnd, -4, dark_combo_proc as isize);
+    let previous = SetWindowLongPtrW(hwnd, -4, dark_combo_proc as *const () as isize);
     if previous != 0 {
         SetWindowLongPtrW(hwnd, -21, previous);
     }
@@ -601,18 +601,51 @@ unsafe fn rule(dc: H, x1: i32, y: i32, x2: i32) {
     DeleteObject(pen);
 }
 
+struct Columns {
+    end: i32,
+    options: i32,
+    width: i32,
+}
+
+impl Columns {
+    fn new(client: i32, scale: f32) -> Self {
+        let v = |n: i32| (n as f32 * scale).round() as i32;
+        let width = v(324);
+        let options = client - v(26) - width;
+        Self { end: options - v(48), options, width }
+    }
+}
+
 unsafe fn background(hwnd: H, dc: H, app: &App) {
     let mut client = Rect { left: 0, top: 0, right: 0, bottom: 0 };
     GetClientRect(hwnd, &mut client);
     FillRect(dc, &client, app.bg_brush);
     let v = |n: i32| (n as f32 * app.scale).round() as i32;
-    let m = v(12);
-    rule(dc, m, v(58), client.right - m);
+    let m = v(26);
+    let pane = Columns::new(client.right, app.scale);
+    rule(dc, m, v(72), client.right - m);
+    rule(dc, m, v(354), client.right - m);
+    // Source and destination form one group, separate from the profile.
+    let x = pane.options - v(24);
+    let pen = CreatePen(0, v(1), BORDER);
+    let previous = SelectObject(dc, pen);
+    MoveToEx(dc, x, v(96), null_mut());
+    LineTo(dc, x, v(330));
+    SelectObject(dc, previous);
+    DeleteObject(pen);
+    rounded(dc, &Rect { left: m, top: v(18), right: m + v(38), bottom: v(56) },
+        ACCENT, ACCENT, v(18));
+    let old = SelectObject(dc, app.titlefont);
+    SetBkMode(dc, 1);
+    SetTextColor(dc, TEXT);
+    let mut icon = Rect { left: m, top: v(16), right: m + v(38), bottom: v(56) };
+    DrawTextW(dc, wide("↘").as_ptr(), 1, &mut icon, 0x20 | 0x4 | 1);
+    SelectObject(dc, old);
     for y in FIELD_TOPS {
         rounded(dc, &Rect {
-            left: m, top: v(y), right: client.right - m,
+            left: m, top: v(y), right: pane.end,
             bottom: v(y + FIELD_HEIGHT),
-        }, FIELD, FIELD, v(14));
+        }, FIELD, BORDER, v(16));
     }
     if app.status_visible {
         rule(dc, m, v(456), client.right - m);
@@ -827,21 +860,21 @@ impl App {
             0, 0, 0, 1, 0, 0, 5, 0, wide("Segoe UI").as_ptr()
         );
         self.titlefont = CreateFontW(
-            -(18.0 * self.scale) as i32, 0, 0, 0, 600,
+            -(23.0 * self.scale) as i32, 0, 0, 0, 600,
             0, 0, 0, 1, 0, 0, 5, 0, wide("Segoe UI").as_ptr()
         );
         // Keep original control indices; append help control after checkboxes.
         let defs = [
-            ("STATIC", "Notion → Obsidian", 0u32, 0),
-            ("STATIC", "", 0, 0), // reserved index; no subtitle
+            ("STATIC", "Перенос в Obsidian", 0u32, 0),
+            ("STATIC", "Notion   /   Markdown и CSV", 2, 0),
             ("STATIC", "ZIP-экспорт Notion", 0, 0),
             ("EDIT", "", 0x80 | 0x10000, 101),
             ("BUTTON", "Выбрать ZIP", 0x10000, 102),
-            ("STATIC", "Новое хранилище Obsidian", 0, 0),
+            ("STATIC", "Папка нового хранилища", 0, 0),
             ("EDIT", "", 0x80 | 0x10000, 103),
             ("BUTTON", "Выбрать папку", 0x10000, 104),
-            ("STATIC", "", 0, 0),
-            ("STATIC", "", 0, 0), // reserved index; no ZIP-check button
+            ("STATIC", "Будет создана новая папка.", 0, 0),
+            ("STATIC", "Для обратных ссылок включите в ZIP обе связанные страницы.", 0, 0),
             ("BUTTON", "Конвертировать", 0x10000, 106),
             ("BUTTON", "Создавать отчёт о переносе", 0x10000, 111),
             ("STATIC", "", 0, 0), // status is populated only during conversion
@@ -880,9 +913,6 @@ impl App {
         // EM_SETCUEBANNER: a visible hint when the ZIP path is empty.
         SendMessageW(self.controls[3], 0x1501, 0,
             wide("Нажмите «Обзор» или перетащите ZIP").as_ptr() as isize);
-        ShowWindow(self.controls[1], 0);
-        ShowWindow(self.controls[8], 0);
-        ShowWindow(self.controls[9], 0);
         ShowWindow(self.controls[12], 0);
         ShowWindow(self.controls[13], 0);
         ShowWindow(self.controls[14], 0);
@@ -918,7 +948,7 @@ impl App {
         // Hover feedback and a pointing-hand cursor for action and help buttons.
         for (slot, index) in [4usize, 7, 10, 14, 16, 19, 20].iter().enumerate() {
             self.button_procs[slot] =
-                SetWindowLongPtrW(self.controls[*index], -4, button_proc as isize);
+                SetWindowLongPtrW(self.controls[*index], -4, button_proc as *const () as isize);
         }
         DragAcceptFiles(self.hwnd, 1);
         SetTimer(self.hwnd, 1, 33, 0);
@@ -930,10 +960,13 @@ impl App {
         GetClientRect(self.hwnd, &mut client);
         let w = client.right;
         let v = |n: i32| (n as f32 * self.scale).round() as i32;
-        let m = v(12);
+        let m = v(26);
         let roww = w - 2 * m;
         let browse_w = v(88);
-        let browse_x = w - m - browse_w - v(6);
+        let pane = Columns::new(w, self.scale);
+        let left = pane.end - m;
+        let right = pane.options;
+        let browse_x = pane.end - browse_w - v(6);
         let edit_x = m + v(6);
         let edit_w = (browse_x - v(12) - edit_x).max(v(180));
         let status_w = (roww - v(188)).max(v(280));
@@ -947,28 +980,28 @@ impl App {
             top + (field_h - child_height) / 2
         };
         let rows = [
-            (m, v(14), roww, v(28)),             // App title
-            (0, 0, 0, 0),                         // No subtitle
-            (m, v(75), roww, v(22)),             // ZIP label
-            (edit_x, centered_y(zip_top, edit_h), edit_w, edit_h), // ZIP text
-            (browse_x, centered_y(zip_top, browse_h), browse_w, browse_h), // ZIP chooser
-            (m, v(154), roww, v(22)),             // Output label
-            (edit_x, centered_y(output_top, edit_h), edit_w, edit_h), // Output text
-            (browse_x, centered_y(output_top, browse_h), browse_w, browse_h), // Output chooser
-            (0, 0, 0, 0),                         // unused
-            (0, 0, 0, 0),                         // removed inspect action
-            (m, v(385), roww, v(49)),              // Full-width primary action
-            (m, v(339), roww, v(32)),              // Optional report checkbox
-            (m + v(23), v(478), status_w - v(23), v(23)), // Status
-            (m + v(23), v(503), status_w - v(23), v(22)), // Details
-            (w - m - v(173), v(478), v(173), v(38)), // Open folder
-            (m, v(305), v(345), v(32)),            // Skip missing checkbox
-            (m + v(155), v(74), v(22), v(22)),     // ZIP help tooltip trigger
-            (m, v(236), roww, v(22)),              // Profile label
-            (m, v(261), roww - v(291), v(215)),   // Native profile dropdown
-            (w - m - v(141), v(261), v(141), v(32)), // Configure profile
-            (w - m - v(282), v(261), v(135), v(32)), // Preview without writing
-            (m + v(350), v(305), roww - v(350), v(32)), // Update existing checkbox
+            (m + v(52), v(19), roww - v(308), v(36)),
+            (w - m - v(246), v(26), v(246), v(24)),
+            (m, v(96), v(152), v(24)),
+            (edit_x, centered_y(zip_top, edit_h), edit_w, edit_h),
+            (browse_x, centered_y(zip_top, browse_h), browse_w, browse_h),
+            (m, v(192), left, v(24)),
+            (edit_x, centered_y(output_top, edit_h), edit_w, edit_h),
+            (browse_x, centered_y(output_top, browse_h), browse_w, browse_h),
+            (m, v(310), left, v(40)),
+            (right, v(278), pane.width, v(68)),
+            (w - m - v(216), v(380), v(216), v(46)),
+            (right, v(218), pane.width, v(34)),
+            (m, v(473), status_w, v(24)),
+            (m, v(501), status_w, v(42)),
+            (w - m - v(173), v(478), v(173), v(38)),
+            (right, v(178), pane.width, v(34)),
+            (m + v(154), v(95), v(22), v(22)),
+            (right, v(96), pane.width, v(24)),
+            (right, v(131), pane.width - v(128), v(215)),
+            (w - m - v(118), v(131), v(118), v(32)),
+            (w - m - v(390), v(380), v(160), v(46)),
+            (m, v(275), left, v(32)),
         ];
         for (i, (x, y, width, height)) in rows.iter().enumerate() {
             if *width > 0 {
@@ -1225,8 +1258,9 @@ impl App {
                             let dbs = r.stats.get("source_databases").copied().unwrap_or(0);
                             let rows = r.stats.get("source_rows").copied().unwrap_or(0);
                             let warnings = r.warnings.len();
+                            let links = r.stats.get("backlinks").copied().unwrap_or(0);
                             set(self.controls[13], &format!(
-                                "{pages} страниц · {dbs} баз · {rows} записей · {warnings} предупреждений"));
+                                "{pages} страниц · {dbs} баз · {rows} записей · обратных связей {links} · предупреждений {warnings}"));
                             self.open_ready = true;
                             ShowWindow(self.controls[14], 1);
                             EnableWindow(self.controls[14], 1);
@@ -1450,7 +1484,7 @@ unsafe extern "system" fn procedure(hwnd: H, msg: u32, w: usize, l: isize) -> is
             let edit = index == Some(3) || index == Some(6) || combo_part;
             SetBkColor(dc, if edit || list { FIELD } else { BG });
             SetBkMode(dc, if edit { 2 } else { 1 });
-            SetTextColor(dc, if edit || list || matches!(index, Some(0 | 2 | 5 | 12)) { TEXT } else { MUTED });
+            SetTextColor(dc, if index == Some(8) && app.update_existing { rgb(255, 195, 115) } else if edit || list || matches!(index, Some(0 | 2 | 5 | 12 | 17)) { TEXT } else { MUTED });
             if edit || list { app.field_brush } else { app.bg_brush }
         }
         0x2b => { // WM_DRAWITEM
@@ -1480,7 +1514,7 @@ unsafe extern "system" fn procedure(hwnd: H, msg: u32, w: usize, l: isize) -> is
         }
         0x24 => { // WM_GETMINMAXINFO
             let points = l as *mut Point;
-            (*points.add(3)).x = (760.0 * app.scale).round() as i32;
+            (*points.add(3)).x = (810.0 * app.scale).round() as i32;
             let min_height = if app.status_visible { 610.0 } else { 510.0 };
             (*points.add(3)).y = (min_height * app.scale).round() as i32;
             0
@@ -1532,7 +1566,10 @@ unsafe extern "system" fn procedure(hwnd: H, msg: u32, w: usize, l: isize) -> is
                 }
                 121 if !app.busy => {
                     app.update_existing = !app.update_existing;
-                    set(app.controls[5], if app.update_existing { "Существующее хранилище Obsidian" } else { "Новое хранилище Obsidian" });
+                    set(app.controls[8], if app.update_existing {
+                        "Файлы заменятся. Резервная копия сохранится рядом."
+                    } else { "Будет создана новая папка." });
+                    set(app.controls[5], if app.update_existing { "Папка существующего хранилища" } else { "Папка нового хранилища" });
                     set(app.controls[10], if app.update_existing { "Обновить хранилище" } else { "Конвертировать" });
                     InvalidateRect(app.controls[21], null(), 1);
                     InvalidateRect(app.controls[10], null(), 1);
@@ -1648,7 +1685,7 @@ pub fn launch(archive: Option<PathBuf>) {
             scale,
         });
         let ptr = Box::into_raw(app);
-        let width = (790.0 * scale) as i32;
+        let width = (904.0 * scale) as i32;
         let height = (IDLE_WINDOW_HEIGHT as f32 * scale) as i32;
         let x = ((GetSystemMetrics(0) - width) / 2).max(0);
         let y = ((GetSystemMetrics(1) - height) / 2).max(0);

@@ -52,8 +52,8 @@ assert.match(gui, /app\.write_report = !app\.write_report/);
 assert.match(gui, /\.write_report\(write_report\)/);
 assert.match(core, /pub fn write_report\(mut self, enabled: bool\)/);
 assert.match(core, /if self\.write_report \{/);
-assert.match(gui, /\(m, v\(385\), roww, v\(49\)\)/);
-assert.match(gui, /\(m, v\(339\), roww, v\(32\)\)/);
+assert.match(gui, /\(w - m - v\(216\), v\(380\), v\(216\), v\(46\)\)/);
+assert.match(gui, /\(right, v\(218\), pane.width, v\(34\)\)/);
 assert.match(gui, /"Отменить"/);
 assert.match(gui, /"Отменяем…"/);
 assert.match(gui, /"Обработано страниц: "/);
@@ -113,7 +113,7 @@ assert.match(gui, /is_combo_descendant\(l as H, combo\)/);
 assert.match(gui, /unsafe fn apply_dark_combo\(hwnd: H\)/);
 assert.match(gui, /SetWindowTheme\(hwnd, no_theme\.as_ptr\(\), no_theme\.as_ptr\(\)\)/);
 assert.match(gui, /theme_combo_children\(hwnd\)/);
-assert.match(gui, /SetWindowLongPtrW\(hwnd, -4, dark_combo_proc as isize\)/);
+assert.match(gui, /SetWindowLongPtrW\(hwnd, -4, dark_combo_proc as \*const \(\) as isize\)/);
 assert.match(gui, /apply_dark_combo\(self\.controls\[18\]\)/);
 assert.match(settingsUi, /apply_dark_combo\(h\)/);
 assert.doesNotMatch(gui, /SetWindowTheme\(self\.controls\[18\], wide\("DarkMode_Explorer"/);
@@ -177,7 +177,7 @@ assert.match(gui, /caption = wide\("Обзор"\)/);
 assert.doesNotMatch(gui, /"Результат будет создан в новой папке/);
 // A full-height native one-line EDIT top-aligns glyphs: keep a smaller
 // control centered vertically within the independently painted rounded field.
-assert.match(gui, /const FIELD_TOPS: \[i32; 2\] = \[103, 183\]/);
+assert.match(gui, /const FIELD_TOPS: \[i32; 2\] = \[126, 222\]/);
 assert.match(gui, /const FIELD_HEIGHT: i32 = 44/);
 assert.match(gui, /const EDIT_HEIGHT: i32 = 24/);
 assert.match(gui, /let centered_y = \|top: i32, child_height: i32\|/);
@@ -190,7 +190,7 @@ assert.doesNotMatch(gui, /v\(105\), input_w/);
 // and both browse buttons must share the field's center to within 0.5 px.
 for (const scale of [1, 1.25, 1.5, 2]) {
   const v = n => Math.round(n * scale);
-  for (const top of [103, 183]) {
+  for (const top of [126, 222]) {
     for (const childHeight of [24, 34]) {
       const fieldY = v(top);
       const h = v(childHeight);

@@ -11,7 +11,6 @@ extern "system" {
 }
 struct Editor {
     hwnd: H,
-    parent: H,
     scale: f32,
     controls: Vec<H>,
     font: H,
@@ -342,7 +341,7 @@ pub unsafe fn show(parent: H, options: &ConversionOptions, scale: f32) -> Option
     };
     RegisterClassExW(&cls);
     let mut state = Box::new(Editor {
-        hwnd: 0, parent, scale, controls: vec![], font: 0, bg: 0, field: 0,
+        hwnd: 0, scale, controls: vec![], font: 0, bg: 0, field: 0,
         options: options.clone(), accepted: false,
     });
     let ptr: *mut Editor = &mut *state;

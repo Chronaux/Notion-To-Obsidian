@@ -1161,3 +1161,44 @@ fn refresh_refuses_symlinks_without_touching_their_targets() {
     assert!(outside.join("keep.txt").is_file());
     assert!(out.join("Article.md").is_file());
 }
+
+#[test]
+fn backlinks_follow_records_and_survive_duplicate_titles() {
+    let t = root();
+    let zip = archive(t.path(), vec![
+        s(format!("Source {A}.md"), format!(
+            "# Закрытие обращений\n\n[Порядок](https://app.notion.com/p/team/{D}?v={A}&p=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb#{A})\n\n[Повтор](https://team.notion.site/Page-{B})\n\n[Сайт](https://example.org/{D}?p={B})\n\n`https://www.notion.so/{D}`"
+        )),
+        s(format!("First {B}.md"), "# Как обработать обращение"),
+        s(format!("Second {D}.md"), "# Как обработать обращение"),
+    ]);
+    let out = t.path().join("vault");
+    let r = convert(&zip, &out).unwrap();
+    let source = &r.mapping[A];
+    let target = &r.mapping[B];
+    let note = fs::read_to_string(out.join(source)).unwrap();
+    assert!(note.contains(&format!("[[{}|Порядок]]", target.trim_end_matches(".md"))), "{note}");
+    assert!(note.contains("https://example.org/"));
+    assert_eq!(r.stats["backlinks"], 1);
+    assert_eq!(r.audit["backlinks"][target.as_str()], serde_json::json!([source]));
+    assert!(r.audit["backlinks"][r.mapping[D].as_str()].is_null());
+}
+
+#[test]
+fn backlinks_from_relative_mentions_tables_and_url_labels() {
+    let t = root();
+    let zip = archive(t.path(), vec![
+        s(format!("Guide {A}.md"), format!(
+            "# Guide\n\n| Record |\n|---|\n| [Page](Page%20{B}.md) |\n\n[https://www.notion.so/{B}](https://www.notion.so/{B})"
+        )),
+        s(format!("Page {B}.md"), "# Page"),
+        s(format!("Notes {D}.md"), format!("# Notes\n\nhttps://www.notion.so/{B}")),
+    ]);
+    let out = t.path().join("vault");
+    let r = convert(&zip, &out).unwrap();
+    let note = fs::read_to_string(out.join(&r.mapping[A])).unwrap();
+    assert!(note.contains("[[Page\\|Page]]"), "{note}");
+    assert!(note.contains("[[Page|Page]]"), "{note}");
+    assert_eq!(r.audit["backlinks"]["Page.md"], serde_json::json!(["Guide.md", "Notes.md"]));
+    assert_eq!(r.stats["backlinks"], 2);
+}
